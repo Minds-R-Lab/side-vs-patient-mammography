@@ -1,0 +1,18 @@
+cff-version: 1.2.0
+message: "If you use this software or the per-case predictions provided, please cite the accompanying paper."
+title: "Side-Level versus Patient-Level Evaluation in Four-View Mammography Classification: A Comprehensive Benchmark on the CMMD Dataset"
+authors:
+  - family-names: Mabrok
+    given-names: Mohamed A.
+    email: m.a.mabrok@qu.edu.qa
+    affiliation: Qatar University
+type: software
+repository-code: "https://github.com/Minds-R-Lab/side-vs-patient-mammography"
+license: MIT
+keywords:
+  - mammography
+  - CMMD
+  - bilateral asymmetry
+  - benchmarking
+  - evaluation methodology
+  - deep learning

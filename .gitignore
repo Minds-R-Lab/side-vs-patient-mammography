@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+.venv/
+venv/
+.ipynb_checkpoints/
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+# Build artefacts
+*.log
+*.aux
+*.out
+# Trained checkpoints (large; should not be committed)
+checkpoints/
+*.pt
+*.pth
+*.ckpt
