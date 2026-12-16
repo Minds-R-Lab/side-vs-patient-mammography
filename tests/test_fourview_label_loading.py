@@ -13,14 +13,19 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from benchmark_mammography import build_fourview_samples, format_missing_label_report
 
 
-def _write_synthetic_patient(root: Path, patient_id: str, label_lines: list[str]) -> None:
+def _write_synthetic_patient(
+    root: Path, patient_id: str, label_lines: list[str] | None
+) -> None:
     """Create a synthetic four-view patient directory with tiny .npy arrays."""
     patient_dir = root / patient_id
     patient_dir.mkdir(parents=True, exist_ok=True)
     dummy_view = np.zeros((2, 2), dtype=np.float32)
     for view_name in ("L_CC", "L_MLO", "R_CC", "R_MLO"):
         np.save(patient_dir / f"{view_name}.npy", dummy_view)
-    (patient_dir / "label.txt").write_text("\n".join(label_lines) + "\n", encoding="utf-8")
+    if label_lines is not None:
+        (patient_dir / "label.txt").write_text(
+            "\n".join(label_lines) + "\n", encoding="utf-8"
+        )
 
 
 class FourViewLabelLoadingTest(unittest.TestCase):
@@ -162,6 +167,32 @@ class FourViewLabelLoadingTest(unittest.TestCase):
             self.assertIn("P_MISS_L", msg)
             self.assertIn("P_MISS_R", msg)
             self.assertIn("P_MISS_BOTH", msg)
+
+    def test_missing_label_file_counted_as_missing_both(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_synthetic_patient(root, "P_NO_LABEL_FILE", None)
+
+            for task in ("diagnosis", "birads"):
+                with self.subTest(task=task):
+                    samples, report = build_fourview_samples(
+                        root, task=task, return_report=True
+                    )
+
+                    self.assertEqual(samples, [])
+                    self.assertEqual(report["total_fourview_patients"], 1)
+                    self.assertEqual(report["loaded_patients"], 0)
+                    self.assertEqual(report["excluded_patients"], 1)
+                    self.assertEqual(report["missing_left_patients"], [])
+                    self.assertEqual(report["missing_right_patients"], [])
+                    self.assertEqual(report["missing_both_patients"], ["P_NO_LABEL_FILE"])
+                    self.assertEqual(report["invalid_label_patients"], {})
+                    self.assertEqual(report["affected_patient_ids"], ["P_NO_LABEL_FILE"])
+
+                    summary = format_missing_label_report(report)
+                    self.assertIn("0/1 four-view patients loaded, 1 excluded", summary)
+                    self.assertIn("Missing both: 1", summary)
+                    self.assertIn("P_NO_LABEL_FILE", summary)
 
 
 if __name__ == "__main__":

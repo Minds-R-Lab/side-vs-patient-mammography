@@ -192,18 +192,6 @@ def build_fourview_samples(
     for patient_dir in sorted(data_root.iterdir()):
         if not patient_dir.is_dir():
             continue
-        label_file = patient_dir / 'label.txt'
-        if not label_file.exists():
-            continue
-
-        info = {}
-        with open(label_file) as f:
-            for line in f:
-                line = line.strip()
-                if ':' not in line:
-                    continue
-                key, value = line.split(':', 1)
-                info[key.strip().lower().replace(' ', '_')] = value.strip()
 
         views = {}
         all_exist = True
@@ -218,6 +206,18 @@ def build_fourview_samples(
             continue
 
         report['total_fourview_patients'] += 1
+
+        info = {}
+        label_file = patient_dir / 'label.txt'
+        if label_file.exists():
+            with open(label_file) as f:
+                for line in f:
+                    line = line.strip()
+                    if ':' not in line:
+                        continue
+                    key, value = line.split(':', 1)
+                    info[key.strip().lower().replace(' ', '_')] = value.strip()
+
         left_label, left_issue, left_raw = _parse_side_label(info, 'left', task)
         right_label, right_issue, right_raw = _parse_side_label(info, 'right', task)
 
