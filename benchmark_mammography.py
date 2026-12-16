@@ -83,6 +83,7 @@ warnings.filterwarnings('ignore', category=UserWarning)
 
 BIRADS_MAP = {'1': 0, '2': 1, '3': 2, '4': 3, '4A': 3, '4B': 3, '4C': 3, '5': 4}
 BIRADS_NAMES = {0: 'BI-RADS 1', 1: 'BI-RADS 2', 2: 'BI-RADS 3', 3: 'BI-RADS 4', 4: 'BI-RADS 5'}
+DIAG_LABEL_MAP = {'benign': 0, 'normal': 0, 'malignant': 1}
 DIAG_NAMES = {0: 'Benign/Normal', 1: 'Malignant'}
 
 ALL_BACKBONES = ['resnet18', 'resnet50', 'efficientnet_b0', 'densenet121',
@@ -116,9 +117,78 @@ BACKBONE_INTERMEDIATE_DIMS = {
 # Dataset
 # =============================================================================
 
-def build_fourview_samples(data_root: Path, task: str = 'diagnosis') -> List[dict]:
-    """Build patient-level samples requiring ALL 4 views (L_CC, L_MLO, R_CC, R_MLO)."""
+def _parse_side_label(
+    info: Dict[str, str], side: str, task: str
+) -> Tuple[Optional[int], Optional[str], Optional[str]]:
+    """Parse one side's label without defaulting missing values to negative.
+
+    Returns:
+        Tuple of (parsed_class, issue_kind, raw_value), where issue_kind is
+        None when valid, 'missing' when absent/blank, or 'invalid' when
+        unrecognized.
+    """
+    key = f'{side}_label' if task == 'diagnosis' else f'{side}_birads'
+    raw = info.get(key)
+    if raw is None or not raw.strip():
+        return None, 'missing', None
+
+    cleaned = raw.strip()
+    if task == 'diagnosis':
+        parsed = DIAG_LABEL_MAP.get(cleaned.lower())
+    else:
+        parsed = BIRADS_MAP.get(cleaned.upper())
+
+    if parsed is None:
+        return None, 'invalid', cleaned
+    return parsed, None, cleaned
+
+
+def format_missing_label_report(report: dict) -> str:
+    """Format a summary report of missing/invalid side labels in four-view cases."""
+    lines = [
+        (
+            f"Label audit ({report['task']}): "
+            f"{report['loaded_patients']}/{report['total_fourview_patients']} "
+            f"four-view patients loaded, {report['excluded_patients']} excluded"
+        ),
+        (
+            f"  Missing left only: {len(report['missing_left_patients'])} | "
+            f"Missing right only: {len(report['missing_right_patients'])} | "
+            f"Missing both: {len(report['missing_both_patients'])} | "
+            f"Invalid values: {len(report['invalid_label_patients'])}"
+        ),
+    ]
+    if report['affected_patient_ids']:
+        lines.append(
+            f"  Affected patient IDs: {', '.join(report['affected_patient_ids'])}"
+        )
+    return '\n'.join(lines)
+
+
+def build_fourview_samples(
+    data_root: Path, task: str = 'diagnosis', return_report: bool = False
+):
+    """Build patient-level samples requiring ALL 4 views and explicit left/right labels.
+
+    Cases with missing, blank, or unrecognized side labels are excluded and
+    reported rather than coerced to Normal or BI-RADS 1.
+    """
+    if task not in ('diagnosis', 'birads'):
+        raise ValueError(f"Unsupported task '{task}'. Expected 'diagnosis' or 'birads'.")
+
     samples = []
+    report = {
+        'task': task,
+        'total_fourview_patients': 0,
+        'loaded_patients': 0,
+        'excluded_patients': 0,
+        'missing_left_patients': [],
+        'missing_right_patients': [],
+        'missing_both_patients': [],
+        'invalid_label_patients': {},
+        'affected_patient_ids': [],
+    }
+
     for patient_dir in sorted(data_root.iterdir()):
         if not patient_dir.is_dir():
             continue
@@ -147,23 +217,49 @@ def build_fourview_samples(data_root: Path, task: str = 'diagnosis') -> List[dic
         if not all_exist:
             continue
 
-        if task == 'diagnosis':
-            left_label = 1 if info.get('left_label', 'Normal') == 'Malignant' else 0
-            right_label = 1 if info.get('right_label', 'Normal') == 'Malignant' else 0
-        else:
-            left_birads = info.get('left_birads', '1').strip()
-            right_birads = info.get('right_birads', '1').strip()
-            if left_birads not in BIRADS_MAP or right_birads not in BIRADS_MAP:
-                continue
-            left_label = BIRADS_MAP[left_birads]
-            right_label = BIRADS_MAP[right_birads]
+        report['total_fourview_patients'] += 1
+        left_label, left_issue, left_raw = _parse_side_label(info, 'left', task)
+        right_label, right_issue, right_raw = _parse_side_label(info, 'right', task)
 
+        if left_label is None or right_label is None:
+            pid = patient_dir.name
+            report['excluded_patients'] += 1
+            report['affected_patient_ids'].append(pid)
+
+            if left_issue == 'missing' and right_issue == 'missing':
+                report['missing_both_patients'].append(pid)
+            elif left_issue == 'missing':
+                report['missing_left_patients'].append(pid)
+            elif right_issue == 'missing':
+                report['missing_right_patients'].append(pid)
+
+            invalid_fields = {}
+            label_suffix = 'label' if task == 'diagnosis' else 'birads'
+            if left_issue == 'invalid' and left_raw is not None:
+                invalid_fields[f'left_{label_suffix}'] = left_raw
+            if right_issue == 'invalid' and right_raw is not None:
+                invalid_fields[f'right_{label_suffix}'] = right_raw
+            if invalid_fields:
+                report['invalid_label_patients'][pid] = invalid_fields
+            continue
+
+        report['loaded_patients'] += 1
         samples.append({
             'patient_id': patient_dir.name,
             'views': views,
             'left_label': left_label,
             'right_label': right_label,
         })
+
+    if report['excluded_patients'] > 0 and not return_report:
+        warnings.warn(
+            format_missing_label_report(report),
+            RuntimeWarning,
+            stacklevel=2,
+        )
+
+    if return_report:
+        return samples, report
     return samples
 
 
@@ -1832,8 +1928,11 @@ def main():
         try:
             # Build samples for this task
             data_root = Path(args.data_root)
-            samples = build_fourview_samples(data_root, task=task)
+            samples, load_report = build_fourview_samples(
+                data_root, task=task, return_report=True
+            )
             print(f"\nLoaded {len(samples)} patients with all 4 views")
+            print(format_missing_label_report(load_report))
             dataset_statistics(samples, task)
 
             if len(samples) == 0:
